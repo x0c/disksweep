@@ -1,0 +1,8 @@
+/disksweep
+/disksweep.exe
+/dist/
+/.build*
+/.derivedData*
+/*.test
+/*.profraw
+/.DS_Store

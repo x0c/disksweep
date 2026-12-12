@@ -1,0 +1,281 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "rust-cargo-target",
+      "name": "Rust Cargo Build Target",
+      "ecosystem": "rust",
+      "tier": "safe",
+      "priority": 100,
+      "dir_names": ["target", "cargo-target", ".xwin-cache"],
+      "parent_markers": ["Cargo.toml"],
+      "interior_any_fallback": ["CACHEDIR.TAG", ".rustc_info.json", "debug/.cargo-lock", "release/.cargo-lock"],
+      "description": "Compiled Rust crates, incremental fingerprints, and linker intermediates."
+    },
+    {
+      "id": "xcode-local-derived-data",
+      "name": "Xcode Local DerivedData",
+      "ecosystem": "apple-xcode",
+      "tier": "safe",
+      "priority": 100,
+      "dir_names": ["DerivedData", "derived-data", "ios-dd", "ios-dd-debug"],
+      "dir_prefixes": [".derivedData", ".DerivedData"],
+      "description": "Project-local or task-local Xcode DerivedData trees and module caches."
+    },
+    {
+      "id": "xcode-global-entry",
+      "name": "Xcode Global DerivedData Entry",
+      "ecosystem": "apple-xcode",
+      "tier": "safe",
+      "priority": 95,
+      "root_kinds": ["system_cache"],
+      "interior_any": ["info.plist", "Info.plist", "Build/Intermediates.noindex"],
+      "dir_suffixes_also": [".noindex"],
+      "dir_names_also": ["SDKExplicitPrecompiledModules", "SwiftExplicitPrecompiledModules"],
+      "description": "Per-project DerivedData folders and shared Xcode module/compilation caches."
+    },
+    {
+      "id": "transient-xcode-or-cargo-build",
+      "name": "Transient Temp Build Tree",
+      "ecosystem": "apple-xcode",
+      "tier": "safe",
+      "priority": 92,
+      "root_kinds": ["transient_tmp", "system_cache"],
+      "interior_any": [
+        "Build/Intermediates.noindex",
+        "ModuleCache.noindex",
+        "CompilationCache.noindex",
+        "SDKExplicitPrecompiledModules",
+        "Logs/Test",
+        ".rustc_info.json"
+      ],
+      "description": "Completed or orphaned build/DerivedData trees left in temporary or task directories."
+    },
+    {
+      "id": "xcode-xcresult",
+      "name": "Xcode Test Result Bundle",
+      "ecosystem": "apple-xcode",
+      "tier": "safe",
+      "priority": 95,
+      "dir_suffixes": [".xcresult"],
+      "description": "Xcode test/UI-test result bundles."
+    },
+    {
+      "id": "xcode-project-build",
+      "name": "Xcode Project Build Output",
+      "ecosystem": "apple-xcode",
+      "tier": "safe",
+      "priority": 90,
+      "dir_names": ["build"],
+      "parent_markers": ["project.yml", "project.pro.yml", "*.xcodeproj", "*.xcworkspace"],
+      "description": "Xcode build directory inside an XcodeGen or Xcode project."
+    },
+    {
+      "id": "swiftpm-build",
+      "name": "Swift Package Manager Build",
+      "ecosystem": "swift",
+      "tier": "safe",
+      "priority": 95,
+      "dir_prefixes": [".build"],
+      "parent_markers": ["Package.swift", "project.yml", "*.xcodeproj"],
+      "interior_any_fallback": ["checkouts", "repositories", "arm64-apple-macosx", "x86_64-apple-macosx", "workspace-state.json"],
+      "description": "SwiftPM .build artifacts and incremental module caches."
+    },
+    {
+      "id": "goreleaser-dist",
+      "name": "GoReleaser / Cross-Compile Dist",
+      "ecosystem": "go",
+      "tier": "safe",
+      "priority": 92,
+      "dir_names": ["dist"],
+      "parent_markers": ["go.mod"],
+      "interior_any": ["config.yaml", "artifacts.json", "metadata.json", "manifest.json", "checksums.txt", "SHA256SUMS"],
+      "description": "Cross-compiled Go release archives and manifest outputs."
+    },
+    {
+      "id": "go-project-build",
+      "name": "Go Project Local Build Dir",
+      "ecosystem": "go",
+      "tier": "safe",
+      "priority": 85,
+      "dir_names": ["build"],
+      "parent_markers": ["go.mod"],
+      "forbid_source_exts": [".go"],
+      "description": "Local binary output folder in a Go module (excluded if .go source files exist inside)."
+    },
+    {
+      "id": "node-bundler-cache",
+      "name": "Frontend Framework Build Cache",
+      "ecosystem": "node",
+      "tier": "safe",
+      "priority": 95,
+      "dir_names": [".next", ".nuxt", ".turbo", ".svelte-kit", ".parcel-cache", ".angular", ".vite", ".astro", ".output", ".docusaurus"],
+      "parent_markers": ["package.json", "deno.json"],
+      "description": "Next.js, Nuxt, Turborepo, Vite, SvelteKit, Angular, or Astro build caches."
+    },
+    {
+      "id": "frontend-bundler-dist",
+      "name": "Frontend Bundler Dist Output",
+      "ecosystem": "node",
+      "tier": "safe",
+      "priority": 85,
+      "dir_names": ["dist", "build"],
+      "parent_markers": [
+        "vite.config.*",
+        "next.config.*",
+        "nuxt.config.*",
+        "webpack.config.*",
+        "rollup.config.*",
+        "rolldown.config.*",
+        "tsup.config.*",
+        "astro.config.*",
+        "svelte.config.*",
+        "wxt.config.*",
+        "tsconfig.json"
+      ],
+      "forbid_source_exts": [".ts", ".tsx", ".jsx", ".vue", ".svelte"],
+      "description": "Compiled web bundle output (protected if authored TypeScript/JSX source files reside inside)."
+    },
+    {
+      "id": "gradle-build",
+      "name": "Gradle Build & Local Cache",
+      "ecosystem": "jvm",
+      "tier": "safe",
+      "priority": 90,
+      "dir_names": ["build", ".gradle"],
+      "parent_markers": ["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"],
+      "description": "Gradle compiled classes, DEX intermediates, and project-local Gradle caches."
+    },
+    {
+      "id": "maven-target",
+      "name": "Maven Build Target",
+      "ecosystem": "jvm",
+      "tier": "safe",
+      "priority": 90,
+      "dir_names": ["target"],
+      "parent_markers": ["pom.xml"],
+      "description": "Maven compiled JAR/WAR classes and test reports."
+    },
+    {
+      "id": "sbt-target",
+      "name": "Scala SBT Target",
+      "ecosystem": "jvm",
+      "tier": "safe",
+      "priority": 90,
+      "dir_names": ["target"],
+      "parent_markers": ["build.sbt"],
+      "description": "Scala SBT build output."
+    },
+    {
+      "id": "cmake-build",
+      "name": "CMake Build Tree",
+      "ecosystem": "cpp-cmake",
+      "tier": "safe",
+      "priority": 92,
+      "dir_names": ["build"],
+      "dir_prefixes": ["cmake-build-"],
+      "parent_markers": ["CMakeLists.txt"],
+      "interior_any_fallback": ["CMakeCache.txt", "CMakeFiles"],
+      "description": "CMake out-of-source object files and Ninja/Make build trees."
+    },
+    {
+      "id": "python-tool-cache",
+      "name": "Python Bytecode & Tool Cache",
+      "ecosystem": "python",
+      "tier": "safe",
+      "priority": 90,
+      "dir_names": ["__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".nox", ".tox", ".hypothesis", ".ipynb_checkpoints"],
+      "description": "Python bytecode, linter, type-checker, and test runner caches."
+    },
+    {
+      "id": "dotnet-obj-bin",
+      "name": ".NET Intermediate Build Output",
+      "ecosystem": "dotnet",
+      "tier": "safe",
+      "priority": 90,
+      "dir_names": ["obj", "bin"],
+      "parent_markers": ["*.csproj", "*.fsproj", "*.vbproj"],
+      "description": ".NET MSBuild intermediate obj/bin directories."
+    },
+    {
+      "id": "zig-cache",
+      "name": "Zig Build Cache",
+      "ecosystem": "zig",
+      "tier": "safe",
+      "priority": 92,
+      "dir_names": ["zig-cache", ".zig-cache", "zig-out"],
+      "parent_markers": ["build.zig"],
+      "description": "Zig compiler cache and zig-out build outputs."
+    },
+    {
+      "id": "flutter-dart-build",
+      "name": "Flutter / Dart Tool Cache",
+      "ecosystem": "flutter-dart",
+      "tier": "safe",
+      "priority": 90,
+      "dir_names": [".dart_tool", "build"],
+      "parent_markers": ["pubspec.yaml"],
+      "description": "Dart analysis/build cache and Flutter build intermediates."
+    },
+    {
+      "id": "elixir-mix-build",
+      "name": "Elixir Mix Build",
+      "ecosystem": "elixir",
+      "tier": "safe",
+      "priority": 90,
+      "dir_names": ["_build", ".elixir_ls"],
+      "parent_markers": ["mix.exs"],
+      "description": "Elixir Mix compiled BEAM artifacts."
+    },
+    {
+      "id": "cachedir-tag-standard",
+      "name": "CACHEDIR.TAG Standard Cache",
+      "ecosystem": "generic-cache",
+      "tier": "safe",
+      "priority": 60,
+      "interior_all": ["CACHEDIR.TAG"],
+      "verify_cachedir_signature": true,
+      "description": "Any directory explicitly marked as disposable cache via the bford.info CACHEDIR.TAG signature."
+    },
+    {
+      "id": "node-modules",
+      "name": "Node.js Dependencies (node_modules)",
+      "ecosystem": "node",
+      "tier": "reinstallable",
+      "priority": 80,
+      "dir_names": ["node_modules"],
+      "parent_markers": ["package.json"],
+      "description": "Installed npm/pnpm/yarn/bun packages (opt-in via --include-deps; requires network or local store to reinstall)."
+    },
+    {
+      "id": "python-virtualenv",
+      "name": "Python Virtual Environment",
+      "ecosystem": "python",
+      "tier": "reinstallable",
+      "priority": 80,
+      "dir_names": [".venv", "venv"],
+      "interior_any": ["pyvenv.cfg"],
+      "description": "Local Python virtual environment (opt-in via --include-deps)."
+    },
+    {
+      "id": "cocoapods-pods",
+      "name": "CocoaPods Dependencies",
+      "ecosystem": "apple-xcode",
+      "tier": "reinstallable",
+      "priority": 80,
+      "dir_names": ["Pods"],
+      "parent_markers": ["Podfile"],
+      "description": "Installed CocoaPods frameworks (opt-in via --include-deps)."
+    },
+    {
+      "id": "terraform-providers",
+      "name": "Terraform Provider Cache",
+      "ecosystem": "infra",
+      "tier": "reinstallable",
+      "priority": 80,
+      "dir_names": [".terraform"],
+      "parent_markers": [".terraform.lock.hcl", "*.tf"],
+      "description": "Downloaded Terraform provider plugins (opt-in via --include-deps)."
+    }
+  ]
+}
