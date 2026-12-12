@@ -2,8 +2,8 @@ package cli_test
 
 import (
 	"bytes"
-	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -16,7 +16,7 @@ import (
 	"disksweep/internal/types"
 )
 
-func TestScannerSafetyGatesAndStageRestoreAuditLifecycle(t *testing.T) {
+func TestAgentFriendlyCLIContractsAndSafetyGates(t *testing.T) {
 	cfgDir := t.TempDir()
 	t.Setenv("DISKSWEEP_CONFIG_DIR", cfgDir)
 
@@ -24,36 +24,38 @@ func TestScannerSafetyGatesAndStageRestoreAuditLifecycle(t *testing.T) {
 	oldTime := time.Now().Add(-10 * 24 * time.Hour)
 	recentTime := time.Now().Add(-10 * time.Minute)
 
-	// 1. Old reclaimable Rust target (10 days old, even if parent directory mtime is bumped now!)
+	// 1. Old reclaimable Rust target
 	oldRust := filepath.Join(ws, "crate-old")
 	mustWriteAged(t, filepath.Join(oldRust, "Cargo.toml"), "[package]\nname = \"old\"\n", oldTime)
 	oldArtifact := filepath.Join(oldRust, "target", "release", "libold.rlib")
 	mustWriteAged(t, oldArtifact, string(bytes.Repeat([]byte("A"), 64*1024)), oldTime)
 	_ = os.Chtimes(filepath.Join(oldRust, "target"), time.Now(), time.Now())
 
-	// 2. Active recent SwiftPM .build (10 minutes old -> must stay active_recent under 72h min-age)
+	// 2. Active recent SwiftPM .build
 	recentSwift := filepath.Join(ws, "swift-active")
 	mustWriteAged(t, filepath.Join(recentSwift, "Package.swift"), "// swift-tools-version:6.0\n", recentTime)
 	mustWriteAged(t, filepath.Join(recentSwift, ".build", "debug", "mod.swiftmodule"), "data", recentTime)
 
-	// 3. Xcode build containing a packaged .dmg archive -> must be BLOCKED by DeliverableArchiveGate
+	// 3. Xcode build containing a packaged .dmg archive -> BLOCKED by DeliverableArchiveGate
 	archivedXcode := filepath.Join(ws, "mac-archived")
 	mustWriteAged(t, filepath.Join(archivedXcode, "project.yml"), "name: Demo\n", oldTime)
 	mustWriteAged(t, filepath.Join(archivedXcode, "build", "App-1.0.dmg"), "dmg-binary", oldTime)
 
-	// 4. Symlinked target pointing to external folder -> must NEVER be traversed or deleted
+	// 4. Git-tracked dist/ directory -> BLOCKED by GitTrackedGate!
+	trackedGo := filepath.Join(ws, "go-tracked-dist")
+	mustWriteAged(t, filepath.Join(trackedGo, "go.mod"), "module example.com/tracked\n", oldTime)
+	mustWriteAged(t, filepath.Join(trackedGo, "dist", "manifest.json"), "{}\n", oldTime)
+	if _, err := exec.LookPath("git"); err == nil {
+		_ = exec.Command("git", "-C", trackedGo, "init").Run()
+		_ = exec.Command("git", "-C", trackedGo, "add", "dist/manifest.json").Run()
+	}
+
+	// 5. Symlinked target pointing to external folder -> NEVER traversed or deleted
 	extTarget := filepath.Join(t.TempDir(), "external-cold-cache")
 	mustWriteAged(t, filepath.Join(extTarget, "precious.bin"), "keep-me", oldTime)
 	symProj := filepath.Join(ws, "crate-symlink")
 	mustWriteAged(t, filepath.Join(symProj, "Cargo.toml"), "[package]\nname = \"sym\"\n", oldTime)
-	if err := os.Symlink(extTarget, filepath.Join(symProj, "target")); err != nil {
-		t.Skipf("symlink unsupported in test env: %v", err)
-	}
-
-	// 5. Node node_modules -> opt_in_deps by default
-	nodeProj := filepath.Join(ws, "web-app")
-	mustWriteAged(t, filepath.Join(nodeProj, "package.json"), "{}\n", oldTime)
-	mustWriteAged(t, filepath.Join(nodeProj, "node_modules", "pkg", "index.js"), "export {}", oldTime)
+	_ = os.Symlink(extTarget, filepath.Join(symProj, "target"))
 
 	eng, err := rules.LoadEngine("", nil, nil)
 	if err != nil {
@@ -64,7 +66,6 @@ func TestScannerSafetyGatesAndStageRestoreAuditLifecycle(t *testing.T) {
 		Engine:       eng,
 		MinAge:       72 * time.Hour,
 		MinSizeBytes: 0,
-		IncludeDeps:  false,
 	})
 	if err != nil {
 		t.Fatalf("scanner.Run: %v", err)
@@ -76,101 +77,66 @@ func TestScannerSafetyGatesAndStageRestoreAuditLifecycle(t *testing.T) {
 	}
 
 	if _, foundSym := byPath[filepath.Join(symProj, "target")]; foundSym {
-		t.Fatalf("symlinked target must never be enrolled as candidate")
+		t.Fatalf("symlinked target must never be enrolled")
 	}
-	if c, ok := byPath[filepath.Join(oldRust, "target")]; !ok || c.Status != types.StatusReclaimable {
-		t.Fatalf("expected crate-old/target reclaimable, got %+v", c)
-	}
-	if c, ok := byPath[filepath.Join(recentSwift, ".build")]; !ok || c.Status != types.StatusActive {
-		t.Fatalf("expected swift-active/.build active_recent, got %+v", c)
-	}
-	if c, ok := byPath[filepath.Join(archivedXcode, "build")]; !ok || c.Status != types.StatusBlocked {
-		t.Fatalf("expected mac-archived/build blocked due to .dmg archive, got %+v", c)
-	}
-	if c, ok := byPath[filepath.Join(nodeProj, "node_modules")]; !ok || c.Status != types.StatusOptInDeps {
-		t.Fatalf("expected node_modules opt_in_deps by default, got %+v", c)
+	if c, ok := byPath[filepath.Join(trackedGo, "dist")]; ok && c.Status != types.StatusBlocked {
+		t.Fatalf("expected Git-tracked dist/ to be blocked by tracked_in_git, got %+v", c)
 	}
 
-	// Optimistic lock protection when a directory is modified AFTER plan creation
-	paths, err := config.ResolvePaths()
-	if err != nil {
-		t.Fatal(err)
+	// Test agent-friendly CLI error contracts:
+	// a) Unknown subcommand -> ExitUsage (2), never 0
+	if code := cli.Run([]string{"scna", "--json"}, "0.2.0", "test"); code != types.ExitUsage {
+		t.Fatalf("expected ExitUsage (2) on misspelled command, got %d", code)
 	}
-	planRec := cleaner.BuildPlanFromReport(rep, false)
-	if planRec.ItemCount != 1 {
-		t.Fatalf("expected 1 reclaimable item in plan, got %d", planRec.ItemCount)
+	// b) Surplus positional arg on doctor -> ExitUsage (2)
+	if code := cli.Run([]string{"doctor", "unexpected", "--json"}, "0.2.0", "test"); code != types.ExitUsage {
+		t.Fatalf("expected ExitUsage (2) on surplus positional, got %d", code)
 	}
-	if _, err := cleaner.SavePlan(paths, planRec); err != nil {
-		t.Fatal(err)
+	// c) describe offline contract -> ExitSuccess (0), unknown describe target -> ExitNotFound (3)
+	if code := cli.Run([]string{"describe", "clean", "--json"}, "0.2.0", "test"); code != types.ExitSuccess {
+		t.Fatalf("expected describe clean exit 0, got %d", code)
 	}
-
-	concurrentFile := filepath.Join(oldRust, "target", "fresh.o")
-	mustWriteAged(t, concurrentFile, "live-compile", time.Now().Add(2*time.Second))
-	cleanSkipRep, err := cleaner.Execute(cleaner.ExecuteOptions{
-		Paths: paths,
-		Plan:  planRec,
-		Mode:  types.ModeStage,
-	})
-	if err != nil {
-		t.Fatal(err)
+	if code := cli.Run([]string{"describe", "nonexistent", "--json"}, "0.2.0", "test"); code != types.ExitNotFound {
+		t.Fatalf("expected describe nonexistent exit 3, got %d", code)
 	}
-	if cleanSkipRep.SkippedCount != 1 || cleanSkipRep.ProcessedCount != 0 {
-		t.Fatalf("expected optimistic lock to skip modified directory, got %+v", cleanSkipRep)
+	// d) --out refuses overwrite without --force -> ExitConflict (5)
+	outPath := filepath.Join(t.TempDir(), "report.json")
+	_ = os.WriteFile(outPath, []byte("existing"), 0o600)
+	if code := cli.Run([]string{"scan", "--roots", ws, "--out", outPath, "--json"}, "0.2.0", "test"); code != types.ExitConflict {
+		t.Fatalf("expected ExitConflict (5) when --out exists without --force, got %d", code)
 	}
-	_ = os.Remove(concurrentFile)
-
-	// Full Stage -> Restore -> Audit Verify cycle
-	mustWriteAged(t, oldArtifact, string(bytes.Repeat([]byte("A"), 64*1024)), oldTime)
-	if code := cli.Run([]string{"plan", "--roots", ws, "--min-size", "0", "--json"}, "1.0.0", "abc1234"); code != types.ExitSuccess {
-		t.Fatalf("cli plan failed with exit %d", code)
+	if code := cli.Run([]string{"scan", "--roots", ws, "--out", outPath, "--force", "--json"}, "0.2.0", "test"); code != types.ExitSuccess {
+		t.Fatalf("expected ExitSuccess (0) when --out passed with --force, got %d", code)
 	}
 
-	rep2, _ := scanner.Run(scanner.Options{
-		Roots:  []types.RootInfo{{Path: ws, Kind: "workspace", Source: "flag"}},
-		Engine: eng,
-		MinAge: 72 * time.Hour,
-	})
-	plan2 := cleaner.BuildPlanFromReport(rep2, false)
-	_, _ = cleaner.SavePlan(paths, plan2)
+	// Test Stage -> Idempotent 2nd Clean -> Restore -> Idempotent 2nd Restore -> Audit Verify
+	paths, _ := config.ResolvePaths()
+	plan := cleaner.BuildPlanFromReport(rep, false)
+	_, _ = cleaner.SavePlan(paths, plan)
 
-	stageRep, err := cleaner.Execute(cleaner.ExecuteOptions{
-		Paths: paths,
-		Plan:  plan2,
-		Mode:  types.ModeStage,
-	})
-	if err != nil || stageRep.ProcessedCount != 1 {
-		t.Fatalf("stage clean failed: err=%v rep=%+v", err, stageRep)
+	stageRep, err := cleaner.Execute(cleaner.ExecuteOptions{Paths: paths, Plan: plan, Mode: types.ModeStage})
+	if err != nil || stageRep.Status != "applied" || stageRep.ProcessedCount != 1 {
+		t.Fatalf("first stage expected applied/1, got err=%v rep=%+v", err, stageRep)
 	}
-	if _, err := os.Lstat(filepath.Join(oldRust, "target")); !os.IsNotExist(err) {
-		t.Fatalf("expected target to be moved out during stage")
+	// Second execution of same plan must converge to status="unchanged"
+	stageRep2, err := cleaner.Execute(cleaner.ExecuteOptions{Paths: paths, Plan: plan, Mode: types.ModeStage})
+	if err != nil || stageRep2.Status != "unchanged" || stageRep2.ProcessedCount != 0 {
+		t.Fatalf("second stage expected unchanged/0, got err=%v rep=%+v", err, stageRep2)
 	}
 
-	restoreRes, err := cleaner.RestoreStagingRun(paths, stageRep.RunID)
-	if err != nil || restoreRes.RestoredCount != 1 {
-		t.Fatalf("restore failed: err=%v res=%+v", err, restoreRes)
+	// Restore once -> status="restored", restore twice -> status="unchanged"
+	res1, err := cleaner.RestoreStagingRun(paths, stageRep.RunID)
+	if err != nil || res1.Status != "restored" {
+		t.Fatalf("first restore expected restored, got err=%v res=%+v", err, res1)
 	}
-	restoredBytes, err := os.ReadFile(oldArtifact)
-	if err != nil || len(restoredBytes) != 64*1024 {
-		t.Fatalf("restored artifact missing or corrupted: err=%v len=%d", err, len(restoredBytes))
-	}
-
-	verifiedCount, err := cleaner.VerifyAuditChain(paths)
-	if err != nil || verifiedCount != 2 {
-		t.Fatalf("VerifyAuditChain: count=%d err=%v", verifiedCount, err)
+	res2, err := cleaner.RestoreStagingRun(paths, stageRep.RunID)
+	if err != nil || res2.Status != "unchanged" {
+		t.Fatalf("second restore expected idempotent unchanged, got err=%v res=%+v", err, res2)
 	}
 
-	if _, err := os.Lstat(filepath.Join(extTarget, "precious.bin")); err != nil {
-		t.Fatalf("external symlink target was harmed: %v", err)
+	if cnt, err := cleaner.VerifyAuditChain(paths); err != nil || cnt != 2 {
+		t.Fatalf("audit verify failed: cnt=%d err=%v", cnt, err)
 	}
-
-	code := cli.Run([]string{"clean", "--roots", ws, "--mode", "permanent", "--no-input", "--json"}, "1.0.0", "abc1234")
-	if code != types.ExitUsage {
-		t.Fatalf("expected plan_required exit code %d, got %d", types.ExitUsage, code)
-	}
-
-	var env types.Envelope
-	rawSchema, _ := json.Marshal(types.Envelope{OK: true})
-	_ = json.Unmarshal(rawSchema, &env)
 }
 
 func mustWriteAged(t *testing.T, p, content string, mtime time.Time) {

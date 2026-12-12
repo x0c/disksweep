@@ -6,26 +6,28 @@ import (
 	"time"
 )
 
-// Exit codes follow the agent-friendly CLI contract.
+// Exit codes strictly match the agent-friendly-cli P0 standard:
+// 0=success, 1=general, 2=usage, 3=not_found, 4=permission/safety, 5=conflict, 6=partial.
 const (
 	ExitSuccess       = 0
 	ExitGeneral       = 1
 	ExitUsage         = 2
 	ExitNotFound      = 3
-	ExitConflict      = 4
-	ExitSafetyBlocked = 5
+	ExitSafetyBlocked = 4
+	ExitConflict      = 5
 	ExitPartial       = 6
 )
 
-// Stable machine-readable error codes.
 const (
 	ErrInvalidArgument  = "invalid_argument"
 	ErrNotFound         = "not_found"
 	ErrPlanRequired     = "plan_required"
-	ErrPlanMismatch     = "plan_mismatch"
 	ErrSafetyBlocked    = "safety_blocked"
+	ErrPlanMismatch     = "plan_mismatch"
+	ErrOutputExists     = "output_exists"
 	ErrRuleValidation   = "rule_validation_failed"
 	ErrAuditChainBroken = "audit_chain_broken"
+	ErrWriteFailed      = "write_failed"
 	ErrInternal         = "internal_error"
 )
 
@@ -35,10 +37,10 @@ func ExitCodeForError(code string) int {
 		return ExitUsage
 	case ErrNotFound:
 		return ExitNotFound
-	case ErrPlanMismatch:
-		return ExitConflict
 	case ErrSafetyBlocked:
 		return ExitSafetyBlocked
+	case ErrPlanMismatch, ErrOutputExists:
+		return ExitConflict
 	default:
 		return ExitGeneral
 	}
@@ -109,7 +111,7 @@ type DiskUsage struct {
 
 type RootInfo struct {
 	Path   string `json:"path"`
-	Kind   string `json:"kind"`   // workspace | system_cache | transient_tmp | custom
+	Kind   string `json:"kind"`   // workspace | system_cache | global_pkg_cache | transient_tmp | custom
 	Source string `json:"source"` // auto | config | flag
 }
 
@@ -134,6 +136,7 @@ type EcosystemStat struct {
 type ScanSummary struct {
 	TotalCandidates      int             `json:"total_candidates"`
 	ReturnedCandidates   int             `json:"returned_candidates"`
+	OmittedCandidates    int             `json:"omitted_candidates,omitempty"`
 	Truncated            bool            `json:"truncated"`
 	ReclaimableCount     int             `json:"reclaimable_count"`
 	ReclaimableBytes     int64           `json:"reclaimable_bytes"`
@@ -155,41 +158,46 @@ type ScanSummary struct {
 type Candidate struct {
 	ID             string          `json:"id"`
 	Path           string          `json:"path"`
+	TargetKind     string          `json:"target_kind,omitempty"` // dir (default, omitted) | file
 	ProjectRoot    string          `json:"project_root,omitempty"`
 	RuleID         string          `json:"rule_id"`
-	RuleName       string          `json:"rule_name"`
+	RuleName       string          `json:"rule_name,omitempty"`
 	Ecosystem      string          `json:"ecosystem"`
 	Tier           Tier            `json:"tier"`
 	AllocatedBytes int64           `json:"allocated_bytes"`
 	AllocatedHuman string          `json:"allocated_human"`
-	ApparentBytes  int64           `json:"apparent_bytes"`
+	ApparentBytes  int64           `json:"apparent_bytes,omitempty"`
 	FileCount      int64           `json:"file_count"`
 	NewestMtime    int64           `json:"newest_mtime"`
 	NewestTime     string          `json:"newest_time"`
-	NewestTimeTZ   string          `json:"newest_time_tz"`
 	AgeSeconds     int64           `json:"age_seconds"`
 	AgeHuman       string          `json:"age_human"`
 	Status         CandidateStatus `json:"status"`
-	StatusTag      string          `json:"status_tag"`
 	Blocks         []BlockReason   `json:"blocks,omitempty"`
+	Evidence       string          `json:"evidence,omitempty"`
 	Fingerprint    string          `json:"fingerprint"`
 }
 
 type ScanReport struct {
-	PlanID     string       `json:"plan_id"`
-	MinAgeSec  int64        `json:"min_age_seconds"`
-	MinAge     string       `json:"min_age"`
-	Disk       DiskUsage    `json:"disk"`
-	Roots      []RootInfo   `json:"roots"`
-	Coverage   ScanCoverage `json:"coverage"`
-	Summary    ScanSummary  `json:"summary"`
-	Candidates []Candidate  `json:"candidates"`
-	Warnings   []string     `json:"warnings,omitempty"`
+	PlanID     string         `json:"plan_id"`
+	Timezone   string         `json:"timezone"`
+	MinAgeSec  int64          `json:"min_age_seconds"`
+	MinAge     string         `json:"min_age"`
+	OutFile    string         `json:"out_file,omitempty"`
+	Disk       DiskUsage      `json:"disk"`
+	Roots      []RootInfo     `json:"roots,omitempty"`
+	Coverage   ScanCoverage   `json:"coverage"`
+	Summary    ScanSummary    `json:"summary"`
+	Candidates []Candidate    `json:"candidates,omitempty"`
+	Hints      map[string]any `json:"hints,omitempty"`
+	Warnings   []string       `json:"warnings,omitempty"`
 }
 
 type PlanItem struct {
 	ID             string `json:"id"`
 	Path           string `json:"path"`
+	TargetKind     string `json:"target_kind,omitempty"`
+	ProjectRoot    string `json:"project_root,omitempty"`
 	RuleID         string `json:"rule_id"`
 	Ecosystem      string `json:"ecosystem"`
 	AllocatedBytes int64  `json:"allocated_bytes"`
@@ -214,12 +222,13 @@ type CleanItemOutcome struct {
 	RuleID         string `json:"rule_id"`
 	Action         string `json:"action"` // staged | trashed | deleted | dry_run | skipped | failed
 	Destination    string `json:"destination,omitempty"`
-	AllocatedBytes int64  `json:"allocated_bytes"`
-	AllocatedHuman string `json:"allocated_human"`
+	AllocatedBytes int64  `json:"allocated_bytes,omitempty"`
+	AllocatedHuman string `json:"allocated_human,omitempty"`
 	Reason         string `json:"reason,omitempty"`
 }
 
 type CleanReport struct {
+	Status         string             `json:"status"` // applied | unchanged | dry_run | partial
 	RunID          string             `json:"run_id"`
 	PlanID         string             `json:"plan_id"`
 	Mode           CleanMode          `json:"mode"`
@@ -235,13 +244,14 @@ type CleanReport struct {
 	DiskDeltaBytes int64              `json:"disk_delta_bytes"`
 	DiskDeltaHuman string             `json:"disk_delta_human"`
 	RestoreCommand string             `json:"restore_command,omitempty"`
-	Outcomes       []CleanItemOutcome `json:"outcomes"`
+	Outcomes       []CleanItemOutcome `json:"outcomes,omitempty"`
 }
 
 type StagedItem struct {
 	ID             string `json:"id"`
 	OriginalPath   string `json:"original_path"`
 	StagedPath     string `json:"staged_path"`
+	TargetKind     string `json:"target_kind,omitempty"`
 	RuleID         string `json:"rule_id"`
 	AllocatedBytes int64  `json:"allocated_bytes"`
 }
@@ -273,7 +283,6 @@ type AuditEntry struct {
 	Hash           string `json:"hash"`
 }
 
-// HumanBytes formats byte counts using binary IEC thresholds (KiB/MiB/GiB displayed cleanly).
 func HumanBytes(b int64) string {
 	sign := ""
 	if b < 0 {
@@ -318,7 +327,6 @@ func ParseDurationHuman(raw string) (time.Duration, error) {
 	if raw == "" || raw == "0" {
 		return 0, nil
 	}
-	// Support 'd' (days) suffix in addition to standard Go time.ParseDuration ('h', 'm', 's').
 	if len(raw) > 1 && (raw[len(raw)-1] == 'd' || raw[len(raw)-1] == 'D') {
 		var days float64
 		if _, err := fmt.Sscanf(raw[:len(raw)-1], "%f", &days); err == nil && days >= 0 {

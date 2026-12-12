@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"disksweep/internal/config"
@@ -17,6 +18,8 @@ import (
 
 type EvalInput struct {
 	Path                  string
+	TargetKind            string // "" / "dir" | "file"
+	RootKind              string
 	ProjectRoot           string
 	Tier                  types.Tier
 	NewestMtime           int64
@@ -35,6 +38,7 @@ type Policy struct {
 	NowUnix         int64
 	CurrentUID      uint32
 	EnforceUIDMatch bool
+	gitIndexCache   *sync.Map
 }
 
 type Gate interface {
@@ -62,6 +66,7 @@ func NewPolicy(cfg config.UserConfig, minAge time.Duration, includeDeps bool, bu
 		NowUnix:         time.Now().Unix(),
 		CurrentUID:      uid,
 		EnforceUIDMatch: hasUID,
+		gitIndexCache:   &sync.Map{},
 	}
 }
 
@@ -71,12 +76,12 @@ func DefaultGates() []Gate {
 		symlinkAndOwnerGate{},
 		activeProcessGate{},
 		deliverableArchiveGate{},
+		gitTrackedGate{},
 		nestedVCSGate{},
 	}
 }
 
-// Evaluate runs all hard safety gates, then classifies tier/recency status.
-func Evaluate(in EvalInput, pol Policy, gates []Gate) (types.CandidateStatus, string, []types.BlockReason) {
+func Evaluate(in EvalInput, pol Policy, gates []Gate) (types.CandidateStatus, []types.BlockReason) {
 	var blocks []types.BlockReason
 	for _, g := range gates {
 		if br := g.Check(in, pol); br != nil {
@@ -84,19 +89,19 @@ func Evaluate(in EvalInput, pol Policy, gates []Gate) (types.CandidateStatus, st
 		}
 	}
 	if len(blocks) > 0 {
-		return types.StatusBlocked, "blocked", blocks
+		return types.StatusBlocked, blocks
 	}
 	if in.Tier == types.TierReinstallable && !pol.IncludeDeps {
-		return types.StatusOptInDeps, "opt-in (--include-deps)", nil
+		return types.StatusOptInDeps, nil
 	}
 	ageSec := pol.NowUnix - in.NewestMtime
 	if in.NewestMtime <= 0 {
 		ageSec = pol.MinAgeSeconds + 1
 	}
 	if pol.MinAgeSeconds > 0 && ageSec < pol.MinAgeSeconds {
-		return types.StatusActive, fmt.Sprintf("recent (<%s)", types.HumanAge(pol.MinAgeSeconds)), nil
+		return types.StatusActive, nil
 	}
-	return types.StatusReclaimable, "reclaimable", nil
+	return types.StatusReclaimable, nil
 }
 
 type protectedPathGate struct{}
@@ -143,7 +148,11 @@ func (symlinkAndOwnerGate) Check(in EvalInput, pol Policy) *types.BlockReason {
 	if info.Mode()&os.ModeSymlink != 0 {
 		return &types.BlockReason{Code: "is_symlink", Message: "refusing symbolic link target"}
 	}
-	if !info.IsDir() {
+	if in.TargetKind == "file" {
+		if !info.Mode().IsRegular() {
+			return &types.BlockReason{Code: "not_regular_file", Message: "file candidate is not a regular file"}
+		}
+	} else if !info.IsDir() {
 		return &types.BlockReason{Code: "not_directory", Message: "candidate is not a directory"}
 	}
 	if pol.EnforceUIDMatch {
@@ -199,11 +208,115 @@ func (deliverableArchiveGate) Check(in EvalInput, _ Policy) *types.BlockReason {
 	return nil
 }
 
+// gitTrackedGate prevents deleting any directory or file that is tracked in an enclosing Git index.
+type gitTrackedGate struct{}
+
+func (gitTrackedGate) Name() string { return "git_tracked" }
+
+type repoTrackedIndex struct {
+	files map[string]bool
+	dirs  map[string]bool
+}
+
+func (gitTrackedGate) Check(in EvalInput, pol Policy) *types.BlockReason {
+	if pol.gitIndexCache == nil {
+		return nil
+	}
+	repoRoot := findEnclosingGitRoot(in.Path, 5)
+	if repoRoot == "" {
+		return nil
+	}
+	idx := loadRepoTrackedIndex(pol.gitIndexCache, repoRoot)
+	if idx == nil {
+		return nil
+	}
+	rel, err := filepath.Rel(repoRoot, in.Path)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return nil
+	}
+	slashRel := filepath.ToSlash(rel)
+	if in.TargetKind == "file" {
+		if idx.files[slashRel] {
+			return &types.BlockReason{
+				Code:    "tracked_in_git",
+				Message: fmt.Sprintf("file %s is tracked by Git in %s", slashRel, repoRoot),
+			}
+		}
+		return nil
+	}
+	if idx.dirs[slashRel] {
+		return &types.BlockReason{
+			Code:    "tracked_in_git",
+			Message: fmt.Sprintf("directory %s contains Git-tracked files in %s", slashRel, repoRoot),
+		}
+	}
+	return nil
+}
+
+func findEnclosingGitRoot(target string, maxUp int) string {
+	cur := filepath.Dir(filepath.Clean(target))
+	for i := 0; i < maxUp; i++ {
+		if _, err := os.Lstat(filepath.Join(cur, ".git")); err == nil {
+			return cur
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return ""
+}
+
+func loadRepoTrackedIndex(cache *sync.Map, repoRoot string) *repoTrackedIndex {
+	if v, ok := cache.Load(repoRoot); ok {
+		if idx, ok2 := v.(*repoTrackedIndex); ok2 {
+			return idx
+		}
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "git", "-C", repoRoot, "ls-files").Output()
+	if err != nil {
+		cache.Store(repoRoot, (*repoTrackedIndex)(nil))
+		return nil
+	}
+	idx := &repoTrackedIndex{
+		files: make(map[string]bool),
+		dirs:  make(map[string]bool),
+	}
+	for _, rawLine := range bytes.Split(out, []byte("\n")) {
+		f := strings.TrimSpace(string(rawLine))
+		if f == "" {
+			continue
+		}
+		idx.files[f] = true
+		dir := f
+		for {
+			pos := strings.LastIndexByte(dir, '/')
+			if pos <= 0 {
+				break
+			}
+			dir = dir[:pos]
+			if idx.dirs[dir] {
+				break
+			}
+			idx.dirs[dir] = true
+		}
+	}
+	cache.Store(repoRoot, idx)
+	return idx
+}
+
 type nestedVCSGate struct{}
 
 func (nestedVCSGate) Name() string { return "nested_vcs" }
 
 func (nestedVCSGate) Check(in EvalInput, _ Policy) *types.BlockReason {
+	if in.RootKind == "direct_tool_cache" {
+		return nil
+	}
 	for _, gitDir := range in.NestedGitDirs {
 		repoRoot := filepath.Dir(gitDir)
 		dirty, unpushed := inspectGitRepoState(repoRoot)

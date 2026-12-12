@@ -20,7 +20,7 @@ import (
 )
 
 func BuildPlanFromReport(rep types.ScanReport, includeDeps bool) types.PlanRecord {
-	var items []types.PlanItem
+	items := make([]types.PlanItem, 0)
 	var total int64
 	for _, c := range rep.Candidates {
 		if c.Status != types.StatusReclaimable {
@@ -29,6 +29,8 @@ func BuildPlanFromReport(rep types.ScanReport, includeDeps bool) types.PlanRecor
 		items = append(items, types.PlanItem{
 			ID:             c.ID,
 			Path:           c.Path,
+			TargetKind:     c.TargetKind,
+			ProjectRoot:    c.ProjectRoot,
 			RuleID:         c.RuleID,
 			Ecosystem:      c.Ecosystem,
 			AllocatedBytes: c.AllocatedBytes,
@@ -88,13 +90,19 @@ type ExecuteOptions struct {
 	Config    config.UserConfig
 	Plan      types.PlanRecord
 	Mode      types.CleanMode
-	DryRun    bool
+	DryRun            bool
+	FreshFromLiveScan bool
 	OnlyRules map[string]bool
+	BinPath   string
 }
 
 func Execute(opts ExecuteOptions) (types.CleanReport, error) {
 	now := time.Now()
 	runID := fmt.Sprintf("run-%s-%s", now.Format("20060102-150405"), shortHex(opts.Plan.PlanID+now.String(), 6))
+	bin := opts.BinPath
+	if bin == "" {
+		bin = "disksweep"
+	}
 
 	diskProbePath := "/"
 	if len(opts.Plan.Items) > 0 {
@@ -126,7 +134,18 @@ func Execute(opts ExecuteOptions) (types.CleanReport, error) {
 			continue
 		}
 
-		// Pre-flight check 1: still exists and is a non-symlink directory
+		if opts.DryRun && opts.FreshFromLiveScan {
+			processed++
+			estimatedBytes += item.AllocatedBytes
+			outcomes = append(outcomes, types.CleanItemOutcome{
+				Path:           item.Path,
+				RuleID:         item.RuleID,
+				Action:         "dry_run",
+				AllocatedBytes: item.AllocatedBytes,
+				AllocatedHuman: types.HumanBytes(item.AllocatedBytes),
+			})
+			continue
+		}
 		info, err := os.Lstat(item.Path)
 		if err != nil {
 			if os.IsNotExist(err) {
@@ -148,19 +167,18 @@ func Execute(opts ExecuteOptions) (types.CleanReport, error) {
 			})
 			continue
 		}
-		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		if info.Mode()&os.ModeSymlink != 0 {
 			skipped++
 			outcomes = append(outcomes, types.CleanItemOutcome{
 				Path:   item.Path,
 				RuleID: item.RuleID,
 				Action: "skipped",
-				Reason: "symlink_or_non_directory",
+				Reason: "is_symlink",
 			})
 			continue
 		}
 
-		// Pre-flight check 2: live measurement for archive emergence or concurrent writes since plan
-		curBytes, curNewest, hasArchive, mErr := scanner.MeasureSingleTree(item.Path)
+		curBytes, curNewest, hasArchive, mErr := scanner.MeasureSingleTarget(item.Path, item.TargetKind)
 		if mErr != nil {
 			failed++
 			outcomes = append(outcomes, types.CleanItemOutcome{
@@ -184,9 +202,10 @@ func Execute(opts ExecuteOptions) (types.CleanReport, error) {
 			continue
 		}
 
-		// Pre-flight check 3: hard safety gates (protected path, UID, active build process, archive)
-		st, _, blocks := safety.Evaluate(safety.EvalInput{
+		st, blocks := safety.Evaluate(safety.EvalInput{
 			Path:                  item.Path,
+			TargetKind:            item.TargetKind,
+			ProjectRoot:           item.ProjectRoot,
 			Tier:                  types.TierSafe,
 			NewestMtime:           curNewest,
 			HasDeliverableArchive: hasArchive,
@@ -221,7 +240,7 @@ func Execute(opts ExecuteOptions) (types.CleanReport, error) {
 		switch opts.Mode {
 		case types.ModeStage:
 			dst := filepath.Join(stageRunDir, "items", fmt.Sprintf("%03d-%s", idx+1, filepath.Base(item.Path)))
-			if err := platform.MoveDirSafe(item.Path, dst); err != nil {
+			if err := platform.MovePathSafe(item.Path, dst); err != nil {
 				failed++
 				outcomes = append(outcomes, types.CleanItemOutcome{
 					Path:   item.Path,
@@ -237,6 +256,7 @@ func Execute(opts ExecuteOptions) (types.CleanReport, error) {
 				ID:             item.ID,
 				OriginalPath:   item.Path,
 				StagedPath:     dst,
+				TargetKind:     item.TargetKind,
 				RuleID:         item.RuleID,
 				AllocatedBytes: curBytes,
 			})
@@ -311,7 +331,7 @@ func Execute(opts ExecuteOptions) (types.CleanReport, error) {
 			}
 			raw, _ := json.MarshalIndent(manifest, "", "  ")
 			_ = writeAtomic(filepath.Join(stageRunDir, "manifest.json"), raw, 0o600)
-			restoreCmd = "disksweep restore " + runID
+			restoreCmd = bin + " restore " + runID
 		} else if stageRunDir != "" {
 			_ = os.RemoveAll(stageRunDir)
 			stageRunDir = ""
@@ -330,7 +350,18 @@ func Execute(opts ExecuteOptions) (types.CleanReport, error) {
 		_ = appendAudit(opts.Paths, runID, opts.Plan.PlanID, "clean", string(opts.Mode), processed, estimatedBytes, duBefore.FreeBytes, duAfter.FreeBytes)
 	}
 
+	statusStr := "applied"
+	switch {
+	case opts.DryRun:
+		statusStr = "dry_run"
+	case failed > 0 && processed > 0:
+		statusStr = "partial"
+	case processed == 0 && failed == 0:
+		statusStr = "unchanged"
+	}
+
 	return types.CleanReport{
+		Status:         statusStr,
 		RunID:          runID,
 		PlanID:         opts.Plan.PlanID,
 		Mode:           opts.Mode,
@@ -351,6 +382,7 @@ func Execute(opts ExecuteOptions) (types.CleanReport, error) {
 }
 
 type RestoreResult struct {
+	Status        string   `json:"status"` // restored | unchanged | partial
 	RunID         string   `json:"run_id"`
 	RestoredCount int      `json:"restored_count"`
 	RestoredBytes int64    `json:"restored_bytes"`
@@ -370,8 +402,15 @@ func RestoreStagingRun(paths config.Paths, runID string) (RestoreResult, error) 
 	if err := json.Unmarshal(raw, &mf); err != nil {
 		return RestoreResult{}, err
 	}
+	// Idempotent convergence when called again on an already-restored run
 	if mf.Restored {
-		return RestoreResult{}, fmt.Errorf("staging run %q has already been restored", cleanRun)
+		return RestoreResult{
+			Status:        "unchanged",
+			RunID:         cleanRun,
+			RestoredCount: 0,
+			RestoredBytes: 0,
+			RestoredHuman: "0 B",
+		}, nil
 	}
 
 	var res RestoreResult
@@ -381,7 +420,7 @@ func RestoreStagingRun(paths config.Paths, runID string) (RestoreResult, error) 
 			res.SkippedPaths = append(res.SkippedPaths, it.OriginalPath+" (destination already exists)")
 			continue
 		}
-		if err := platform.MoveDirSafe(it.StagedPath, it.OriginalPath); err != nil {
+		if err := platform.MovePathSafe(it.StagedPath, it.OriginalPath); err != nil {
 			return res, fmt.Errorf("restore %s -> %s: %w", it.StagedPath, it.OriginalPath, err)
 		}
 		res.RestoredCount++
@@ -390,12 +429,17 @@ func RestoreStagingRun(paths config.Paths, runID string) (RestoreResult, error) 
 	res.RestoredHuman = types.HumanBytes(res.RestoredBytes)
 
 	if len(res.SkippedPaths) == 0 {
+		res.Status = "restored"
 		mf.Restored = true
 		updated, _ := json.MarshalIndent(mf, "", "  ")
 		_ = writeAtomic(manifestPath, updated, 0o600)
+	} else {
+		res.Status = "partial"
 	}
 	du, _ := platform.GetDiskUsage(paths.BaseDir)
-	_ = appendAudit(paths, cleanRun, mf.PlanID, "restore", "stage", res.RestoredCount, res.RestoredBytes, du.FreeBytes, du.FreeBytes)
+	if res.RestoredCount > 0 {
+		_ = appendAudit(paths, cleanRun, mf.PlanID, "restore", "stage", res.RestoredCount, res.RestoredBytes, du.FreeBytes, du.FreeBytes)
+	}
 	return res, nil
 }
 
@@ -403,11 +447,11 @@ func ListStagingRuns(paths config.Paths) ([]types.StagingManifest, error) {
 	entries, err := os.ReadDir(paths.StagingDir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return []types.StagingManifest{}, nil
 		}
 		return nil, err
 	}
-	var out []types.StagingManifest
+	out := make([]types.StagingManifest, 0)
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
@@ -426,6 +470,7 @@ func ListStagingRuns(paths config.Paths) ([]types.StagingManifest, error) {
 }
 
 type PurgeResult struct {
+	Status         string   `json:"status"`
 	PurgedRuns     []string `json:"purged_runs"`
 	ReclaimedBytes int64    `json:"reclaimed_bytes"`
 	ReclaimedHuman string   `json:"reclaimed_human"`
@@ -439,7 +484,7 @@ func PurgeStaging(paths config.Paths, runID string, purgeAll bool) (PurgeResult,
 		return PurgeResult{}, err
 	}
 	duBefore, _ := platform.GetDiskUsage(paths.BaseDir)
-	var res PurgeResult
+	res := PurgeResult{PurgedRuns: []string{}}
 	for _, mf := range runs {
 		if !purgeAll && mf.RunID != runID {
 			continue
@@ -460,6 +505,10 @@ func PurgeStaging(paths config.Paths, runID string, purgeAll bool) (PurgeResult,
 	if duAfter.FreeBytes >= duBefore.FreeBytes {
 		delta = int64(duAfter.FreeBytes - duBefore.FreeBytes)
 	}
+	res.Status = "purged"
+	if len(res.PurgedRuns) == 0 {
+		res.Status = "unchanged"
+	}
 	res.ReclaimedHuman = types.HumanBytes(res.ReclaimedBytes)
 	res.DiskDeltaBytes = delta
 	res.DiskDeltaHuman = types.HumanBytes(delta)
@@ -473,13 +522,13 @@ func ReadAuditEntries(paths config.Paths, limit int) ([]types.AuditEntry, error)
 	f, err := os.Open(paths.AuditFile)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return []types.AuditEntry{}, nil
 		}
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
 
-	var all []types.AuditEntry
+	all := make([]types.AuditEntry, 0)
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64*1024), 2*1024*1024)
 	for sc.Scan() {

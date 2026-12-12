@@ -105,27 +105,32 @@ func ProtectedSystemPrefixes(home string) []string {
 
 func DefaultSystemCacheRoots(home string) []types.RootInfo {
 	var roots []types.RootInfo
+	addIfDir := func(p, kind string) {
+		if info, err := os.Lstat(p); err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+			roots = append(roots, types.RootInfo{Path: filepath.Clean(p), Kind: kind, Source: "auto"})
+		}
+	}
 	if tmp := os.TempDir(); tmp != "" {
-		if info, err := os.Lstat(tmp); err == nil && info.IsDir() {
-			roots = append(roots, types.RootInfo{Path: filepath.Clean(tmp), Kind: "transient_tmp", Source: "auto"})
+		addIfDir(tmp, "transient_tmp")
+	}
+	if localApp := os.Getenv("LOCALAPPDATA"); localApp != "" {
+		for _, sub := range []string{filepath.Join("uv", "cache"), filepath.Join("pip", "Cache"), "ms-playwright", "npm-cache", "golangci-lint"} {
+			addIfDir(filepath.Join(localApp, sub), "direct_tool_cache")
 		}
 	}
 	if home != "" {
+		addIfDir(filepath.Join(home, ".gradle", "caches"), "direct_tool_cache")
+		addIfDir(filepath.Join(home, ".cargo", "registry", "cache"), "direct_tool_cache")
+		addIfDir(filepath.Join(home, ".npm", "_cacache"), "direct_tool_cache")
 		cacheDir := filepath.Join(home, ".cache")
-		if info, err := os.Lstat(cacheDir); err == nil && info.IsDir() {
-			if entries, err := os.ReadDir(cacheDir); err == nil {
-				for _, e := range entries {
-					if !e.IsDir() {
-						continue
-					}
-					low := strings.ToLower(e.Name())
-					if low != "go-build" && (strings.HasSuffix(low, "-release") || strings.HasSuffix(low, "-build")) {
-						roots = append(roots, types.RootInfo{
-							Path:   filepath.Join(cacheDir, e.Name()),
-							Kind:   "system_cache",
-							Source: "auto",
-						})
-					}
+		if entries, err := os.ReadDir(cacheDir); err == nil {
+			for _, e := range entries {
+				if !e.IsDir() {
+					continue
+				}
+				low := strings.ToLower(e.Name())
+				if low != "go-build" && (strings.HasSuffix(low, "-release") || strings.HasSuffix(low, "-build")) {
+					addIfDir(filepath.Join(cacheDir, e.Name()), "system_cache")
 				}
 			}
 		}
@@ -148,7 +153,7 @@ func MoveToTrash(src string) (string, error) {
 	}
 	stamp := time.Now().Format("20060102-150405.000")
 	dst := filepath.Join(trashDir, fmt.Sprintf("%s-%s", filepath.Base(src), stamp))
-	if err := MoveDirSafe(src, dst); err != nil {
+	if err := MovePathSafe(src, dst); err != nil {
 		return "", err
 	}
 	return dst, nil
@@ -161,14 +166,14 @@ func SnapshotBusyBuildProcesses() []BusyProcess {
 	cmd := exec.CommandContext(ctx, "tasklist", "/FO", "CSV", "/NH")
 	out, err := cmd.Output()
 	if err != nil {
-		return nil
+		return []BusyProcess{}
 	}
 	r := csv.NewReader(bytes.NewReader(out))
 	records, err := r.ReadAll()
 	if err != nil {
-		return nil
+		return []BusyProcess{}
 	}
-	var busy []BusyProcess
+	busy := make([]BusyProcess, 0)
 	for _, row := range records {
 		if len(row) < 2 {
 			continue

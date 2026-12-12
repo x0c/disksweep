@@ -2,15 +2,19 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"text/tabwriter"
 	"time"
 
 	"disksweep/internal/types"
 )
+
+var ErrOutputExists = errors.New("output file already exists")
 
 type IOContext struct {
 	StdinIsTTY  bool
@@ -21,6 +25,7 @@ type IOContext struct {
 	NoInput     bool
 	Version     string
 	Commit      string
+	BinPath     string
 	Started     time.Time
 	Stdout      io.Writer
 	Stderr      io.Writer
@@ -36,6 +41,15 @@ func DetectIO(forceJSON, prettyJSON, noColor, noInput bool, version, commit stri
 	jsonMode := forceJSON || !stdoutTTY
 	nonInteractive := noInput || !stdinTTY || !stdoutTTY
 
+	bin := "disksweep"
+	if len(os.Args) > 0 && strings.ContainsAny(os.Args[0], `/\`) {
+		if exe, err := os.Executable(); err == nil && exe != "" {
+			bin = exe
+		} else {
+			bin = os.Args[0]
+		}
+	}
+
 	return IOContext{
 		StdinIsTTY:  stdinTTY,
 		StdoutIsTTY: stdoutTTY,
@@ -45,6 +59,7 @@ func DetectIO(forceJSON, prettyJSON, noColor, noInput bool, version, commit stri
 		NoInput:     nonInteractive,
 		Version:     version,
 		Commit:      commit,
+		BinPath:     bin,
 		Started:     time.Now(),
 		Stdout:      os.Stdout,
 		Stderr:      os.Stderr,
@@ -140,4 +155,54 @@ func RenderTable(w io.Writer, headers []string, rows [][]string) {
 		_, _ = fmt.Fprintln(tw, strings.Join(r, "\t"))
 	}
 	_ = tw.Flush()
+}
+
+// WriteAtomicOutput writes bytes atomically, refusing symlinks/non-regular files and requiring force to overwrite.
+func WriteAtomicOutput(outPath string, data []byte, force bool) (string, error) {
+	abs, err := filepath.Abs(outPath)
+	if err != nil {
+		return "", err
+	}
+	if info, err := os.Lstat(abs); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("refusing to write through symlink %s", abs)
+		}
+		if !info.Mode().IsRegular() {
+			return "", fmt.Errorf("refusing non-regular output path %s", abs)
+		}
+		if !force {
+			return "", fmt.Errorf("%w: %s (pass --force to overwrite)", ErrOutputExists, abs)
+		}
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+
+	dir := filepath.Dir(abs)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	tmp, err := os.CreateTemp(dir, ".disksweep-out-*.tmp")
+	if err != nil {
+		return "", err
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	_ = tmp.Chmod(0o600)
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return "", err
+	}
+	if err := tmp.Close(); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmpName, abs); err != nil {
+		return "", err
+	}
+	cleanup = false
+	return abs, nil
 }

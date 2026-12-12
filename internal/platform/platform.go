@@ -24,9 +24,8 @@ type BusyProcess struct {
 	Args    string `json:"args"`
 }
 
-// MoveDirSafe moves src to dst using os.Rename when on the same volume, falling back
-// to recursive copy + verify + remove when src and dst reside on different volumes.
-func MoveDirSafe(src, dst string) error {
+// MovePathSafe moves a file or directory from src to dst across same or different volumes.
+func MovePathSafe(src, dst string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
@@ -90,7 +89,6 @@ func copyTreeNoFollow(src, dst string) error {
 	return os.Chtimes(dst, info.ModTime(), info.ModTime())
 }
 
-// IsBuildToolProcess identifies compiler, bundler, and package-manager processes from executable and arguments.
 func IsBuildToolProcess(exeName, argsLine string) bool {
 	base := strings.ToLower(filepath.Base(exeName))
 	base = strings.TrimSuffix(base, ".exe")
@@ -121,18 +119,18 @@ func IsBuildToolProcess(exeName, argsLine string) bool {
 		return true
 	}
 	subcommandTools := map[string]bool{
-		"cargo":  true,
-		"go":     true,
-		"swift":  true,
-		"dotnet": true,
-		"npm":    true,
-		"pnpm":   true,
-		"yarn":   true,
-		"bun":    true,
-		"zig":    true,
-		"mix":    true,
+		"cargo":   true,
+		"go":      true,
+		"swift":   true,
+		"dotnet":  true,
+		"npm":     true,
+		"pnpm":    true,
+		"yarn":    true,
+		"bun":     true,
+		"zig":     true,
+		"mix":     true,
 		"flutter": true,
-		"dart":   true,
+		"dart":    true,
 	}
 	if subcommandTools[base] {
 		low := strings.ToLower(argsLine)

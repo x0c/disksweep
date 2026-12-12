@@ -30,6 +30,7 @@ type Rule struct {
 	Ecosystem               string     `json:"ecosystem"`
 	Tier                    types.Tier `json:"tier"`
 	Priority                int        `json:"priority"`
+	TargetKind              string     `json:"target_kind,omitempty"` // "" / "dir" | "file"
 	Enabled                 *bool      `json:"enabled,omitempty"`
 	RootKinds               []string   `json:"root_kinds,omitempty"`
 	DirNames                []string   `json:"dir_names,omitempty"`
@@ -37,23 +38,34 @@ type Rule struct {
 	DirPrefixes             []string   `json:"dir_prefixes,omitempty"`
 	DirSuffixes             []string   `json:"dir_suffixes,omitempty"`
 	DirSuffixesAlso         []string   `json:"dir_suffixes_also,omitempty"`
+	FileSuffixes            []string   `json:"file_suffixes,omitempty"`
+	ParentDirNames          []string   `json:"parent_dir_names,omitempty"`
 	ParentMarkers           []string   `json:"parent_markers,omitempty"`
 	InteriorAny             []string   `json:"interior_any,omitempty"`
+	InteriorGlobsAlso       []string   `json:"interior_globs_also,omitempty"`
 	InteriorAnyFallback     []string   `json:"interior_any_fallback,omitempty"`
 	InteriorAll             []string   `json:"interior_all,omitempty"`
 	ForbidSourceExts        []string   `json:"forbid_source_exts,omitempty"`
 	VerifyCacheDirSignature bool       `json:"verify_cachedir_signature,omitempty"`
+	VerifyXcodeDerivedPlist bool       `json:"verify_xcode_derived_plist,omitempty"`
+	VerifyExecutableMagic   bool       `json:"verify_executable_magic,omitempty"`
 	MinSizeBytes            int64      `json:"min_size_bytes,omitempty"`
 	Description             string     `json:"description,omitempty"`
-	Source                  string     `json:"source,omitempty"` // builtin | user
+	Source                  string     `json:"source,omitempty"`
 }
 
 func (r Rule) IsEnabled() bool {
 	return r.Enabled == nil || *r.Enabled
 }
 
+func (r Rule) IsFileRule() bool {
+	return r.TargetKind == "file"
+}
+
 type Engine struct {
-	rules []Rule
+	dirRules  []Rule
+	fileRules []Rule
+	allRules  []Rule
 }
 
 type MatchResult struct {
@@ -115,20 +127,29 @@ func LoadEngine(customRulesDir string, extraRuleFiles []string, disabledIDs []st
 		disabled[strings.TrimSpace(id)] = true
 	}
 
-	active := make([]Rule, 0, len(byID))
+	all := make([]Rule, 0, len(byID))
 	for _, r := range byID {
 		if disabled[r.ID] || !r.IsEnabled() {
 			continue
 		}
-		active = append(active, r)
+		all = append(all, r)
 	}
-	sort.Slice(active, func(i, j int) bool {
-		if active[i].Priority != active[j].Priority {
-			return active[i].Priority > active[j].Priority
+	sort.Slice(all, func(i, j int) bool {
+		if all[i].Priority != all[j].Priority {
+			return all[i].Priority > all[j].Priority
 		}
-		return active[i].ID < active[j].ID
+		return all[i].ID < all[j].ID
 	})
-	return &Engine{rules: active}, nil
+
+	var dRules, fRules []Rule
+	for _, r := range all {
+		if r.IsFileRule() {
+			fRules = append(fRules, r)
+		} else {
+			dRules = append(dRules, r)
+		}
+	}
+	return &Engine{dirRules: dRules, fileRules: fRules, allRules: all}, nil
 }
 
 func ParseRuleBytes(raw []byte, source string) ([]Rule, error) {
@@ -153,21 +174,19 @@ func ParseRuleBytes(raw []byte, source string) ([]Rule, error) {
 			return nil, fmt.Errorf("duplicate rule id %q in %s", r.ID, source)
 		}
 		seen[r.ID] = true
-		if r.Name == "" {
-			return nil, fmt.Errorf("rule %q missing name", r.ID)
-		}
-		if r.Ecosystem == "" {
-			return nil, fmt.Errorf("rule %q missing ecosystem", r.ID)
+		if r.Name == "" || r.Ecosystem == "" {
+			return nil, fmt.Errorf("rule %q missing name or ecosystem", r.ID)
 		}
 		switch r.Tier {
 		case types.TierSafe, types.TierReinstallable, types.TierReview:
 		default:
-			return nil, fmt.Errorf("rule %q has invalid tier %q (must be safe, reinstallable, or review)", r.ID, r.Tier)
+			return nil, fmt.Errorf("rule %q has invalid tier %q", r.ID, r.Tier)
 		}
 		hasSelector := len(r.DirNames) > 0 || len(r.DirPrefixes) > 0 || len(r.DirSuffixes) > 0 ||
-			len(r.InteriorAny) > 0 || len(r.InteriorAll) > 0 || len(r.DirNamesAlso) > 0 || len(r.DirSuffixesAlso) > 0
+			len(r.FileSuffixes) > 0 || len(r.InteriorAny) > 0 || len(r.InteriorAll) > 0 ||
+			len(r.DirNamesAlso) > 0 || len(r.DirSuffixesAlso) > 0 || r.VerifyXcodeDerivedPlist
 		if !hasSelector {
-			return nil, fmt.Errorf("rule %q must define at least one directory name, prefix, suffix, or interior selector", r.ID)
+			return nil, fmt.Errorf("rule %q must define at least one selector", r.ID)
 		}
 		r.Source = source
 	}
@@ -175,57 +194,107 @@ func ParseRuleBytes(raw []byte, source string) ([]Rule, error) {
 }
 
 func (e *Engine) Rules() []Rule {
-	out := make([]Rule, len(e.rules))
-	copy(out, e.rules)
+	out := make([]Rule, len(e.allRules))
+	copy(out, e.allRules)
 	return out
 }
 
-// Evaluate checks dirPath against loaded rules in descending priority order.
-func (e *Engine) Evaluate(dirPath string, baseName string, rootKind string, parentEntries map[string]bool) MatchResult {
-	for _, r := range e.rules {
-		ok, projRoot, evidence := evaluateSingleRule(r, dirPath, baseName, rootKind, parentEntries)
-		if ok {
-			return MatchResult{
-				Matched:     true,
-				Rule:        r,
-				ProjectRoot: projRoot,
-				Evidence:    evidence,
-			}
+func (e *Engine) HasFileRules() bool {
+	return len(e.fileRules) > 0
+}
+
+func (e *Engine) EvaluateDir(dirPath, baseName, rootKind string, parentEntries map[string]bool) MatchResult {
+	for _, r := range e.dirRules {
+		if ok, projRoot, evidence := evaluateDirRule(r, dirPath, baseName, rootKind, parentEntries); ok {
+			return MatchResult{Matched: true, Rule: r, ProjectRoot: projRoot, Evidence: evidence}
 		}
 	}
 	return MatchResult{}
 }
 
-func (e *Engine) Explain(dirPath string, rootKind string) (MatchResult, []ExplainStep) {
-	abs, err := filepath.Abs(dirPath)
-	if err == nil {
-		dirPath = abs
+func (e *Engine) EvaluateFile(filePath, baseName string, sizeBytes int64, parentEntries map[string]bool) MatchResult {
+	for _, r := range e.fileRules {
+		if ok, projRoot, evidence := evaluateFileRule(r, filePath, baseName, sizeBytes, parentEntries); ok {
+			return MatchResult{Matched: true, Rule: r, ProjectRoot: projRoot, Evidence: evidence}
+		}
 	}
-	baseName := filepath.Base(dirPath)
-	parentEntries := readDirNamesSet(filepath.Dir(dirPath))
-	steps := make([]ExplainStep, 0, len(e.rules))
+	return MatchResult{}
+}
+
+func (e *Engine) Explain(targetPath string, rootKind string) (MatchResult, []ExplainStep) {
+	abs, err := filepath.Abs(targetPath)
+	if err == nil {
+		targetPath = abs
+	}
+	baseName := filepath.Base(targetPath)
+	parentEntries := readDirNamesSet(filepath.Dir(targetPath))
+	info, statErr := os.Lstat(targetPath)
+	isFile := statErr == nil && !info.IsDir()
+
+	var steps []ExplainStep
 	var winner MatchResult
-	for _, r := range e.rules {
-		ok, projRoot, reason := evaluateSingleRule(r, dirPath, baseName, rootKind, parentEntries)
-		steps = append(steps, ExplainStep{
-			RuleID:   r.ID,
-			Priority: r.Priority,
-			Matched:  ok,
-			Reason:   reason,
-		})
-		if ok && !winner.Matched {
-			winner = MatchResult{
-				Matched:     true,
-				Rule:        r,
-				ProjectRoot: projRoot,
-				Evidence:    reason,
+	for _, r := range e.allRules {
+		var ok bool
+		var projRoot, reason string
+		if isFile {
+			if !r.IsFileRule() {
+				continue
 			}
+			ok, projRoot, reason = evaluateFileRule(r, targetPath, baseName, info.Size(), parentEntries)
+		} else {
+			if r.IsFileRule() {
+				continue
+			}
+			ok, projRoot, reason = evaluateDirRule(r, targetPath, baseName, rootKind, parentEntries)
+		}
+		steps = append(steps, ExplainStep{RuleID: r.ID, Priority: r.Priority, Matched: ok, Reason: reason})
+		if ok && !winner.Matched {
+			winner = MatchResult{Matched: true, Rule: r, ProjectRoot: projRoot, Evidence: reason}
 		}
 	}
 	return winner, steps
 }
 
-func evaluateSingleRule(r Rule, dirPath, baseName, rootKind string, parentEntries map[string]bool) (bool, string, string) {
+func evaluateFileRule(r Rule, filePath, baseName string, sizeBytes int64, parentEntries map[string]bool) (bool, string, string) {
+	if r.MinSizeBytes > 0 && sizeBytes < r.MinSizeBytes {
+		return false, "", fmt.Sprintf("file size %d < min_size_bytes %d", sizeBytes, r.MinSizeBytes)
+	}
+	suffixMatched := ""
+	for _, s := range r.FileSuffixes {
+		if strings.HasSuffix(baseName, s) {
+			suffixMatched = s
+			break
+		}
+	}
+	if suffixMatched == "" {
+		return false, "", "file suffix did not match"
+	}
+	projRoot := ""
+	markerEv := ""
+	if len(r.ParentMarkers) > 0 {
+		parentDir := filepath.Dir(filePath)
+		if m := matchParentMarkers(r.ParentMarkers, parentDir, parentEntries); m != "" {
+			projRoot = parentDir
+			markerEv = "parent has " + m
+		} else {
+			return false, "", fmt.Sprintf("missing parent markers %v", r.ParentMarkers)
+		}
+	}
+	if r.VerifyExecutableMagic {
+		ok, fmtName := hasExecutableBinaryMagic(filePath)
+		if !ok {
+			return false, "", "file header is not a compiled Mach-O/ELF/PE executable"
+		}
+		if markerEv != "" {
+			markerEv += "; " + fmtName
+		} else {
+			markerEv = fmtName
+		}
+	}
+	return true, projRoot, fmt.Sprintf("file suffix %q; %s", suffixMatched, markerEv)
+}
+
+func evaluateDirRule(r Rule, dirPath, baseName, rootKind string, parentEntries map[string]bool) (bool, string, string) {
 	if len(r.RootKinds) > 0 && rootKind != "" {
 		foundKind := false
 		for _, k := range r.RootKinds {
@@ -239,7 +308,20 @@ func evaluateSingleRule(r Rule, dirPath, baseName, rootKind string, parentEntrie
 		}
 	}
 
-	// Name / prefix / suffix matching
+	if len(r.ParentDirNames) > 0 {
+		pName := filepath.Base(filepath.Dir(dirPath))
+		matchedParentName := false
+		for _, pn := range r.ParentDirNames {
+			if pName == pn {
+				matchedParentName = true
+				break
+			}
+		}
+		if !matchedParentName {
+			return false, "", fmt.Sprintf("parent dir %q not in %v", pName, r.ParentDirNames)
+		}
+	}
+
 	hasNameConstraint := len(r.DirNames) > 0 || len(r.DirPrefixes) > 0 || len(r.DirSuffixes) > 0
 	nameMatched := false
 	nameReason := ""
@@ -274,7 +356,13 @@ func evaluateSingleRule(r Rule, dirPath, baseName, rootKind string, parentEntrie
 		}
 	}
 
-	// Special combined selector for Xcode global DerivedData entries
+	if r.VerifyXcodeDerivedPlist {
+		if !hasXcodeDerivedDataPlist(dirPath) {
+			return false, "", "no Xcode DerivedData info.plist (<key>WorkspacePath</key>) + Build/"
+		}
+		nameReason = "Xcode DerivedData info.plist WorkspacePath + Build/"
+	}
+
 	altMatched := false
 	for _, n := range r.DirNamesAlso {
 		if baseName == n {
@@ -293,7 +381,6 @@ func evaluateSingleRule(r Rule, dirPath, baseName, rootKind string, parentEntrie
 		}
 	}
 
-	// Parent project markers (check immediate parent, then grandparent for multi-module repos)
 	projRoot := ""
 	markerEvidence := ""
 	if len(r.ParentMarkers) > 0 {
@@ -322,9 +409,11 @@ func evaluateSingleRule(r Rule, dirPath, baseName, rootKind string, parentEntrie
 		}
 	}
 
-	// Interior required markers
 	if len(r.InteriorAny) > 0 && !altMatched {
 		im := matchInteriorAny(dirPath, r.InteriorAny)
+		if im == "" && len(r.InteriorGlobsAlso) > 0 {
+			im = matchInteriorGlobs(dirPath, r.InteriorGlobsAlso)
+		}
 		if im == "" {
 			return false, "", fmt.Sprintf("missing any interior marker %v", r.InteriorAny)
 		}
@@ -360,14 +449,13 @@ func evaluateSingleRule(r Rule, dirPath, baseName, rootKind string, parentEntrie
 		}
 	}
 
-	// Guard against misclassifying authored source folders (e.g. a Go package named "build/" containing .go files)
 	if len(r.ForbidSourceExts) > 0 {
 		if ext := hasDirectSourceFile(dirPath, r.ForbidSourceExts); ext != "" {
 			return false, "", fmt.Sprintf("contains direct authored source file (%s)", ext)
 		}
 	}
 
-	evidenceParts := make([]string, 0, 2)
+	var evidenceParts []string
 	if nameReason != "" {
 		evidenceParts = append(evidenceParts, nameReason)
 	}
@@ -375,6 +463,65 @@ func evaluateSingleRule(r Rule, dirPath, baseName, rootKind string, parentEntrie
 		evidenceParts = append(evidenceParts, markerEvidence)
 	}
 	return true, projRoot, strings.Join(evidenceParts, "; ")
+}
+
+func hasXcodeDerivedDataPlist(dirPath string) bool {
+	if !pathExistsNoFollow(filepath.Join(dirPath, "Build")) &&
+		!pathExistsNoFollow(filepath.Join(dirPath, "ModuleCache.noindex")) {
+		return false
+	}
+	plistPath := filepath.Join(dirPath, "info.plist")
+	f, err := os.Open(plistPath)
+	if err != nil {
+		return false
+	}
+	buf := make([]byte, 2048)
+	n, _ := f.Read(buf)
+	_ = f.Close()
+	if n == 0 {
+		return false
+	}
+	// Xcode DerivedData info.plist always contains WorkspacePath (or binary plist "WorkspacePath").
+	return bytes.Contains(buf[:n], []byte("WorkspacePath"))
+}
+
+func hasExecutableBinaryMagic(filePath string) (bool, string) {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return false, ""
+	}
+	var hdr [4]byte
+	n, _ := f.Read(hdr[:])
+	_ = f.Close()
+	if n < 4 {
+		return false, ""
+	}
+	switch {
+	case hdr == [4]byte{0xCF, 0xFA, 0xED, 0xFE} || hdr == [4]byte{0xFE, 0xED, 0xFA, 0xCF} ||
+		hdr == [4]byte{0xCE, 0xFA, 0xED, 0xFE} || hdr == [4]byte{0xCA, 0xFE, 0xBA, 0xBE}:
+		return true, "Mach-O binary"
+	case hdr == [4]byte{0x7F, 'E', 'L', 'F'}:
+		return true, "ELF binary"
+	case hdr[0] == 'M' && hdr[1] == 'Z':
+		return true, "PE executable"
+	default:
+		return false, ""
+	}
+}
+
+func matchInteriorGlobs(dirPath string, globs []string) string {
+	entries, err := os.ReadDir(dirPath)
+	if err != nil {
+		return ""
+	}
+	for _, pat := range globs {
+		for _, e := range entries {
+			if ok, _ := filepath.Match(pat, e.Name()); ok {
+				return e.Name()
+			}
+		}
+	}
+	return ""
 }
 
 func matchParentMarkers(patterns []string, dir string, entries map[string]bool) string {
@@ -441,10 +588,11 @@ func hasDirectSourceFile(dirPath string, exts []string) string {
 		if entry.IsDir() {
 			continue
 		}
-		ext := strings.ToLower(filepath.Ext(entry.Name()))
-		if strings.HasSuffix(strings.ToLower(entry.Name()), ".d.ts") {
+		low := strings.ToLower(entry.Name())
+		if strings.HasSuffix(low, ".d.ts") {
 			continue
 		}
+		ext := strings.ToLower(filepath.Ext(low))
 		if extSet[ext] {
 			return entry.Name()
 		}

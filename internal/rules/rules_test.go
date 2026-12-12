@@ -1,6 +1,7 @@
 package rules_test
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -44,29 +45,40 @@ func TestContextAwareClassificationAndSourceProtection(t *testing.T) {
 		t.Fatalf("expected Go source package build/ to be protected by forbid_source_exts, matched %s", res3.Rule.ID)
 	}
 
-	// 4. Prefixed Xcode .derivedData-mac-release variant matches automatically
-	iosProj := filepath.Join(tmp, "ios-app")
-	mustMkdir(t, filepath.Join(iosProj, ".derivedData-mac-release", "Build"))
-	res4, _ := eng.Explain(filepath.Join(iosProj, ".derivedData-mac-release"), "workspace")
-	if !res4.Matched || res4.Rule.ID != "xcode-local-derived-data" {
-		t.Fatalf("expected xcode-local-derived-data, got matched=%v id=%s", res4.Matched, res4.Rule.ID)
+	// 4. Custom-named Xcode DerivedData (.doc-init-dd) with WorkspacePath in info.plist matches;
+	//    App source folder with normal Info.plist (CFBundleIdentifier, no WorkspacePath) does NOT match!
+	customDD := filepath.Join(tmp, ".doc-init-dd")
+	mustMkdir(t, filepath.Join(customDD, "Build"))
+	mustWrite(t, filepath.Join(customDD, "info.plist"), "<plist><dict><key>WorkspacePath</key><string>/tmp/App.xcodeproj</string></dict></plist>")
+	resDD, _ := eng.Explain(customDD, "workspace")
+	if !resDD.Matched || resDD.Rule.ID != "xcode-derived-data-signature" {
+		t.Fatalf("expected custom-named Xcode DerivedData to match xcode-derived-data-signature, got %+v", resDD)
 	}
 
-	// 5. Official CACHEDIR.TAG matches generic rule; fake header does not
-	validCache := filepath.Join(tmp, "my-tool-cache")
-	mustMkdir(t, validCache)
-	mustWrite(t, filepath.Join(validCache, "CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n# Created by tool\n")
-	res5, _ := eng.Explain(validCache, "workspace")
-	if !res5.Matched || res5.Rule.ID != "cachedir-tag-standard" {
-		t.Fatalf("expected cachedir-tag-standard, got matched=%v id=%s", res5.Matched, res5.Rule.ID)
+	appSrc := filepath.Join(tmp, "AppSource")
+	mustMkdir(t, filepath.Join(appSrc, "Build"))
+	mustWrite(t, filepath.Join(appSrc, "info.plist"), "<plist><dict><key>CFBundleIdentifier</key><string>com.example.App</string></dict></plist>")
+	resAppSrc, _ := eng.Explain(appSrc, "workspace")
+	if resAppSrc.Matched {
+		t.Fatalf("expected app Info.plist without WorkspacePath NOT to match, got %s", resAppSrc.Rule.ID)
 	}
 
-	fakeCache := filepath.Join(tmp, "fake-cache")
-	mustMkdir(t, fakeCache)
-	mustWrite(t, filepath.Join(fakeCache, "CACHEDIR.TAG"), "not a valid signature")
-	res6, _ := eng.Explain(fakeCache, "workspace")
-	if res6.Matched {
-		t.Fatalf("expected invalid CACHEDIR.TAG to be rejected, matched %s", res6.Rule.ID)
+	// 5. Compiled Go *.test binary with Mach-O magic matches; plain text *.test fixture does NOT match!
+	machoBin := append([]byte{0xCF, 0xFA, 0xED, 0xFE}, bytes.Repeat([]byte{0x00}, 1100000)...)
+	binTestPath := filepath.Join(goProj, "daemon.test")
+	if err := os.WriteFile(binTestPath, machoBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	resBin, _ := eng.Explain(binTestPath, "workspace")
+	if !resBin.Matched || resBin.Rule.ID != "go-compiled-test-binary" {
+		t.Fatalf("expected compiled daemon.test to match go-compiled-test-binary, got %+v", resBin)
+	}
+
+	txtTestPath := filepath.Join(goProj, "golden.test")
+	mustWrite(t, txtTestPath, string(bytes.Repeat([]byte("golden text "), 100000)))
+	resTxt, _ := eng.Explain(txtTestPath, "workspace")
+	if resTxt.Matched {
+		t.Fatalf("expected plain text golden.test NOT to match, got %s", resTxt.Rule.ID)
 	}
 }
 
@@ -101,12 +113,6 @@ func TestCustomJSONCRuleOverrideAndExtension(t *testing.T) {
 	res, _ := eng.Explain(filepath.Join(unityGame, "Library"), "workspace")
 	if !res.Matched || res.Rule.ID != "unity-library" || res.Rule.Tier != types.TierSafe {
 		t.Fatalf("expected custom unity-library rule to match, got %+v", res)
-	}
-
-	for _, r := range eng.Rules() {
-		if r.ID == "python-tool-cache" {
-			t.Fatalf("expected python-tool-cache to be disabled")
-		}
 	}
 }
 

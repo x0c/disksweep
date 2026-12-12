@@ -23,20 +23,28 @@
       "description": "Project-local or task-local Xcode DerivedData trees and module caches."
     },
     {
+      "id": "xcode-derived-data-signature",
+      "name": "Xcode DerivedData (Verified Plist Signature)",
+      "ecosystem": "apple-xcode",
+      "tier": "safe",
+      "priority": 98,
+      "verify_xcode_derived_plist": true,
+      "description": "Custom-named -derivedDataPath directory verified by Xcode info.plist WorkspacePath key + Build/."
+    },
+    {
       "id": "xcode-global-entry",
-      "name": "Xcode Global DerivedData Entry",
+      "name": "Xcode Global Shared Cache Entry",
       "ecosystem": "apple-xcode",
       "tier": "safe",
       "priority": 95,
       "root_kinds": ["system_cache"],
-      "interior_any": ["info.plist", "Info.plist", "Build/Intermediates.noindex"],
-      "dir_suffixes_also": [".noindex"],
-      "dir_names_also": ["SDKExplicitPrecompiledModules", "SwiftExplicitPrecompiledModules"],
-      "description": "Per-project DerivedData folders and shared Xcode module/compilation caches."
+      "dir_names": ["SDKExplicitPrecompiledModules", "SwiftExplicitPrecompiledModules"],
+      "dir_suffixes": [".noindex"],
+      "description": "Shared Xcode CompilationCache.noindex, ModuleCache.noindex, and precompiled SDK modules."
     },
     {
       "id": "transient-xcode-or-cargo-build",
-      "name": "Transient Temp Build Tree",
+      "name": "Transient Build Intermediates Tree",
       "ecosystem": "apple-xcode",
       "tier": "safe",
       "priority": 92,
@@ -46,7 +54,6 @@
         "ModuleCache.noindex",
         "CompilationCache.noindex",
         "SDKExplicitPrecompiledModules",
-        "Logs/Test",
         ".rustc_info.json"
       ],
       "description": "Completed or orphaned build/DerivedData trees left in temporary or task directories."
@@ -58,7 +65,7 @@
       "tier": "safe",
       "priority": 95,
       "dir_suffixes": [".xcresult"],
-      "description": "Xcode test/UI-test result bundles."
+      "description": "Xcode test and UI-test result bundles."
     },
     {
       "id": "xcode-project-build",
@@ -82,15 +89,26 @@
       "description": "SwiftPM .build artifacts and incremental module caches."
     },
     {
+      "id": "swiftpm-custom-build-signature",
+      "name": "SwiftPM Custom Build Path",
+      "ecosystem": "swift",
+      "tier": "safe",
+      "priority": 93,
+      "interior_all": ["workspace-state.json", "manifest.pif"],
+      "description": "Custom-named SwiftPM --scratch-path build directory verified by workspace-state.json + manifest.pif."
+    },
+    {
       "id": "goreleaser-dist",
-      "name": "GoReleaser / Cross-Compile Dist",
+      "name": "Go Cross-Compile / GoReleaser Dist",
       "ecosystem": "go",
       "tier": "safe",
       "priority": 92,
       "dir_names": ["dist"],
       "parent_markers": ["go.mod"],
       "interior_any": ["config.yaml", "artifacts.json", "metadata.json", "manifest.json", "checksums.txt", "SHA256SUMS"],
-      "description": "Cross-compiled Go release archives and manifest outputs."
+      "interior_globs_also": ["v[0-9]*", "*.tar.gz", "*.zip"],
+      "forbid_source_exts": [".go", ".ts", ".tsx", ".js"],
+      "description": "Untracked cross-compiled Go release archives and manifest outputs."
     },
     {
       "id": "go-project-build",
@@ -104,14 +122,62 @@
       "description": "Local binary output folder in a Go module (excluded if .go source files exist inside)."
     },
     {
+      "id": "go-compiled-test-binary",
+      "name": "Go Stray Compiled Test Binary (*.test)",
+      "ecosystem": "go",
+      "tier": "safe",
+      "priority": 88,
+      "target_kind": "file",
+      "file_suffixes": [".test", ".test.exe"],
+      "parent_markers": ["go.mod"],
+      "verify_executable_magic": true,
+      "min_size_bytes": 1048576,
+      "description": "Untracked 'go test -c' compiled Mach-O/ELF/PE test executable left in a Go repository."
+    },
+    {
+      "id": "llvm-profraw-dump",
+      "name": "LLVM Raw Coverage Profile (*.profraw)",
+      "ecosystem": "generic-cache",
+      "tier": "safe",
+      "priority": 85,
+      "target_kind": "file",
+      "file_suffixes": [".profraw"],
+      "min_size_bytes": 65536,
+      "description": "Untracked raw LLVM instrumentation profile dump."
+    },
+    {
       "id": "node-bundler-cache",
-      "name": "Frontend Framework Build Cache",
+      "name": "Frontend Framework & Extension Build Cache",
       "ecosystem": "node",
       "tier": "safe",
       "priority": 95,
-      "dir_names": [".next", ".nuxt", ".turbo", ".svelte-kit", ".parcel-cache", ".angular", ".vite", ".astro", ".output", ".docusaurus"],
+      "dir_names": [
+        ".next", ".nuxt", ".turbo", ".svelte-kit", ".parcel-cache",
+        ".angular", ".vite", ".astro", ".output", ".docusaurus",
+        ".plasmo", ".wxt", ".vercel", ".netlify", ".wrangler"
+      ],
       "parent_markers": ["package.json", "deno.json"],
-      "description": "Next.js, Nuxt, Turborepo, Vite, SvelteKit, Angular, or Astro build caches."
+      "description": "Next.js, Nuxt, Turborepo, Vite, Plasmo, WXT, Vercel, or Wrangler build caches."
+    },
+    {
+      "id": "e2e-test-artifacts",
+      "name": "E2E & Test Runner Artifacts",
+      "ecosystem": "testing",
+      "tier": "safe",
+      "priority": 89,
+      "dir_names": ["test-results", "playwright-report", ".nyc_output"],
+      "parent_markers": ["package.json", "playwright.config.*"],
+      "description": "Playwright, Vitest, or NYC test run traces, screenshots, and HTML reports."
+    },
+    {
+      "id": "native-e2e-artifacts",
+      "name": "Native E2E Test Artifacts Dir",
+      "ecosystem": "testing",
+      "tier": "safe",
+      "priority": 89,
+      "dir_names": ["artifacts"],
+      "parent_dir_names": ["E2E", "e2e", "UITests"],
+      "description": "Captured screenshots and transient outputs under Tests/E2E/artifacts."
     },
     {
       "id": "frontend-bundler-dist",
@@ -121,17 +187,9 @@
       "priority": 85,
       "dir_names": ["dist", "build"],
       "parent_markers": [
-        "vite.config.*",
-        "next.config.*",
-        "nuxt.config.*",
-        "webpack.config.*",
-        "rollup.config.*",
-        "rolldown.config.*",
-        "tsup.config.*",
-        "astro.config.*",
-        "svelte.config.*",
-        "wxt.config.*",
-        "tsconfig.json"
+        "vite.config.*", "next.config.*", "nuxt.config.*", "webpack.config.*",
+        "rollup.config.*", "rolldown.config.*", "tsup.config.*", "astro.config.*",
+        "svelte.config.*", "wxt.config.*", "tsconfig.json"
       ],
       "forbid_source_exts": [".ts", ".tsx", ".jsx", ".vue", ".svelte"],
       "description": "Compiled web bundle output (protected if authored TypeScript/JSX source files reside inside)."
@@ -228,6 +286,19 @@
       "description": "Elixir Mix compiled BEAM artifacts."
     },
     {
+      "id": "system-compiler-tool-cache",
+      "name": "System Compiler & Linter Cache",
+      "ecosystem": "system-cache",
+      "tier": "safe",
+      "priority": 94,
+      "root_kinds": ["direct_tool_cache"],
+      "dir_names": [
+        "clang", "com.apple.DeveloperTools", "com.apple.dt.InstrumentsCLI",
+        "golangci-lint", "staticcheck", "Sparkle_generate_appcast", "zig"
+      ],
+      "description": "OS-level Clang ModuleCache, Xcode Previews/Instruments cache, Zig global cache, and Go linter caches."
+    },
+    {
       "id": "cachedir-tag-standard",
       "name": "CACHEDIR.TAG Standard Cache",
       "ecosystem": "generic-cache",
@@ -238,6 +309,19 @@
       "description": "Any directory explicitly marked as disposable cache via the bford.info CACHEDIR.TAG signature."
     },
     {
+      "id": "global-package-download-cache",
+      "name": "Global Package & Browser Download Cache",
+      "ecosystem": "package-cache",
+      "tier": "reinstallable",
+      "priority": 88,
+      "root_kinds": ["direct_tool_cache"],
+      "dir_names": [
+        "uv", "pip", "_cacache", "npm-cache", "caches", "cache",
+        "ms-playwright", "puppeteer", "org.swift.swiftpm", "Homebrew", "node-gyp"
+      ],
+      "description": "Global uv/pip/npm/Gradle/Cargo-tarball/Playwright/Puppeteer/SwiftPM/Homebrew download caches (opt-in via --include-deps)."
+    },
+    {
       "id": "node-modules",
       "name": "Node.js Dependencies (node_modules)",
       "ecosystem": "node",
@@ -245,7 +329,7 @@
       "priority": 80,
       "dir_names": ["node_modules"],
       "parent_markers": ["package.json"],
-      "description": "Installed npm/pnpm/yarn/bun packages (opt-in via --include-deps; requires network or local store to reinstall)."
+      "description": "Installed npm/pnpm/yarn/bun packages (opt-in via --include-deps)."
     },
     {
       "id": "python-virtualenv",
