@@ -8,12 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"disksweep/internal/cleaner"
-	"disksweep/internal/cli"
-	"disksweep/internal/config"
-	"disksweep/internal/rules"
-	"disksweep/internal/scanner"
-	"disksweep/internal/types"
+	"github.com/x0c/disksweep/internal/cleaner"
+	"github.com/x0c/disksweep/internal/cli"
+	"github.com/x0c/disksweep/internal/config"
+	"github.com/x0c/disksweep/internal/rules"
+	"github.com/x0c/disksweep/internal/scanner"
+	"github.com/x0c/disksweep/internal/types"
 )
 
 func TestAgentFriendlyCLIContractsAndSafetyGates(t *testing.T) {

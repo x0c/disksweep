@@ -17,7 +17,7 @@ import (
 	"time"
 	"unsafe"
 
-	"disksweep/internal/types"
+	"github.com/x0c/disksweep/internal/types"
 )
 
 var (

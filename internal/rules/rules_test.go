@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"disksweep/internal/rules"
-	"disksweep/internal/types"
+	"github.com/x0c/disksweep/internal/rules"
+	"github.com/x0c/disksweep/internal/types"
 )
 
 func TestContextAwareClassificationAndSourceProtection(t *testing.T) {

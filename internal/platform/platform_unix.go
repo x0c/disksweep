@@ -16,7 +16,7 @@ import (
 	"syscall"
 	"time"
 
-	"disksweep/internal/types"
+	"github.com/x0c/disksweep/internal/types"
 )
 
 func GetDiskUsage(targetPath string) (types.DiskUsage, error) {

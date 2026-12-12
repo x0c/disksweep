@@ -11,7 +11,7 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"disksweep/internal/types"
+	"github.com/x0c/disksweep/internal/types"
 )
 
 var ErrOutputExists = errors.New("output file already exists")

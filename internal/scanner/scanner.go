@@ -14,11 +14,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"disksweep/internal/config"
-	"disksweep/internal/platform"
-	"disksweep/internal/rules"
-	"disksweep/internal/safety"
-	"disksweep/internal/types"
+	"github.com/x0c/disksweep/internal/config"
+	"github.com/x0c/disksweep/internal/platform"
+	"github.com/x0c/disksweep/internal/rules"
+	"github.com/x0c/disksweep/internal/safety"
+	"github.com/x0c/disksweep/internal/types"
 )
 
 type Options struct {

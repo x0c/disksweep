@@ -12,11 +12,11 @@ import (
 	"strings"
 	"time"
 
-	"disksweep/internal/config"
-	"disksweep/internal/platform"
-	"disksweep/internal/safety"
-	"disksweep/internal/scanner"
-	"disksweep/internal/types"
+	"github.com/x0c/disksweep/internal/config"
+	"github.com/x0c/disksweep/internal/platform"
+	"github.com/x0c/disksweep/internal/safety"
+	"github.com/x0c/disksweep/internal/scanner"
+	"github.com/x0c/disksweep/internal/types"
 )
 
 func BuildPlanFromReport(rep types.ScanReport, includeDeps bool) types.PlanRecord {

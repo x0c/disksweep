@@ -3,7 +3,7 @@ package main
 import (
 	"os"
 
-	"disksweep/internal/cli"
+	"github.com/x0c/disksweep/internal/cli"
 )
 
 var (

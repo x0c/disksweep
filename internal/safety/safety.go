@@ -11,9 +11,9 @@ import (
 	"sync"
 	"time"
 
-	"disksweep/internal/config"
-	"disksweep/internal/platform"
-	"disksweep/internal/types"
+	"github.com/x0c/disksweep/internal/config"
+	"github.com/x0c/disksweep/internal/platform"
+	"github.com/x0c/disksweep/internal/types"
 )
 
 type EvalInput struct {

@@ -10,8 +10,8 @@ import (
 	"sort"
 	"strings"
 
-	"disksweep/internal/config"
-	"disksweep/internal/types"
+	"github.com/x0c/disksweep/internal/config"
+	"github.com/x0c/disksweep/internal/types"
 )
 
 //go:embed builtin_rules.json
