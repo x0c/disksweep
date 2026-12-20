@@ -9,7 +9,7 @@
 <p align="center">
   <a href="https://github.com/x0c/disksweep/releases/latest"><img src="https://img.shields.io/github/v/release/x0c/disksweep" alt="Latest Release"></a>
   <a href="https://github.com/x0c/disksweep/actions/workflows/ci.yml"><img src="https://github.com/x0c/disksweep/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/x0c/disksweep" alt="MIT License"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-red.svg" alt="MITNC-1.0 License"></a>
 </p>
 
 > **100% Local Execution · Zero Telemetry · Zero External Dependencies · 6-Gate Safety · Reversible Rollback · Hash-Chained Audit**
@@ -225,7 +225,7 @@ disksweep schema
 ## Security & License
 
 - [Security Policy & Six-Gate Trust Boundary](SECURITY.md)
-- [MIT License](LICENSE)
+- [MITNC-1.0 License](LICENSE)
 
 If `disksweep` saves your disk from build-cache bloat, consider starring the repository so it is easy to find later.
 

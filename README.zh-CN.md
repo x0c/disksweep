@@ -9,7 +9,7 @@
 <p align="center">
   <a href="https://github.com/x0c/disksweep/releases/latest"><img src="https://img.shields.io/github/v/release/x0c/disksweep" alt="Latest Release"></a>
   <a href="https://github.com/x0c/disksweep/actions/workflows/ci.yml"><img src="https://github.com/x0c/disksweep/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/x0c/disksweep" alt="MIT License"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-red.svg" alt="MITNC-1.0 License"></a>
 </p>
 
 > **100% 本地执行 · 零遥测上报 · 零外部运行时依赖 · 6 重安全门禁 · 可逆暂存回滚 · SHA-256 哈希链审计**
@@ -225,7 +225,7 @@ disksweep schema
 ## 安全策略与许可证
 
 - [安全策略与 6 重门禁信任边界](SECURITY.md)
-- [MIT License](LICENSE)
+- [MITNC-1.0 License](LICENSE)
 
 如果 `disksweep` 帮你省下了宝贵的磁盘空间，欢迎点个 Star 收藏，方便日后查找。
 
